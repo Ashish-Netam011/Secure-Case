@@ -75,8 +75,12 @@ function detectFileType(buffer) {
 }
 
 app.use(helmet());
+const configuredOrigins = (process.env.FRONTEND_ORIGIN || "http://localhost:5173")
+  .split(",")
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
 const allowedOrigins = new Set([
-  (process.env.FRONTEND_ORIGIN || "http://localhost:5173").trim(),
+  ...configuredOrigins,
   "http://127.0.0.1:5173",
 ]);
 const corsOptions = {
@@ -317,11 +321,12 @@ app.post("/api/ai/analyze", requireRole("Administrator","Investigating Officer",
 
     const analysisKey = evidence._id.toString();
     if (inFlightAnalyses.has(analysisKey)) {
-      const { analysis, model } = await inFlightAnalyses.get(analysisKey);
+      const { result, model, provider } = await inFlightAnalyses.get(analysisKey);
       return res.json({
         success: true,
-        analysis,
+        analysis: result,
         model,
+        provider,
         cached: false,
         deduplicated: true,
         responseTime: `${Math.round(performance.now() - requestStartedAt)} ms`,
@@ -352,8 +357,10 @@ app.post("/api/ai/analyze", requireRole("Administrator","Investigating Officer",
 
     const responseTime = Math.round(performance.now() - requestStartedAt);
 
+    let effectiveStatus = evidence.status;
     if (evidence.status !== "APPROVED") {
       await Evidence.findByIdAndUpdate(evidence._id, { $set: { status: "APPROVED" } });
+      effectiveStatus = "APPROVED";
       await recordAudit({
         action: "Evidence auto-approved for AI analysis",
         status: "APPROVED",
@@ -372,7 +379,7 @@ app.post("/api/ai/analyze", requireRole("Administrator","Investigating Officer",
       status: "AUTHORIZED",
       officerId: req.user.id,
       evidence: evidence._id,
-      reason: `Model ${model} (provider: ${provider}), status: ${evidence.status}.`,
+      reason: `Model ${model} (provider: ${provider}), status: ${effectiveStatus}.`,
     });
 
     return res.json({
@@ -516,10 +523,10 @@ app.patch("/api/access-requests/:id", async (req, res, next) => {
     }
     await recordAudit({
       action: `Evidence access ${status.toLowerCase()}`,
-      status,
+      status: request.status,
       officerId: request.officerId,
-      adminId: req.user.id,        evidence: request.evidence?._id || request.evidence,
-        status: request.status,
+      adminId: req.user.id,
+      evidence: request.evidence?._id || request.evidence,
       request: request._id,
       reason: request.reason,
     });

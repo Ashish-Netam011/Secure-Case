@@ -51,18 +51,21 @@ services:
       - key: GEMINI_MODEL
         value: gemini-3.5-flash-lite
 
+      - key: GEMINI_FALLBACK_MODEL
+        value: gemini-3.1-flash-lite
+
       - key: AI_REQUEST_TIMEOUT_MS
         value: "15000"
 
       - key: AI_ANALYSIS_VERSION
         value: fast-v1
 
-      # Ollama Cloud (Nemotron) fallback — API key stays server-side.
+      # Ollama Cloud fallback — API key stays server-side.
       - key: OLLAMA_API_KEY
         sync: false
 
       - key: OLLAMA_MODEL
-        value: nemotron:cloud
+        value: glm-5.3-flash:cloud
 
       - key: OLLAMA_BASE_URL
         value: https://ollama.com

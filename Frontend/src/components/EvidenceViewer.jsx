@@ -237,7 +237,7 @@ function EvidenceViewer({
     } catch (error) {
       setAnalysisError(
         error.response?.data?.message ||
-          "AI analysis is unavailable. Check that Ollama and the backend are running."
+          "AI analysis is temporarily unavailable. Check backend AI provider status."
       );
       onLog?.(`AI analysis failed: ${file.name}`, "ERROR");
     } finally {

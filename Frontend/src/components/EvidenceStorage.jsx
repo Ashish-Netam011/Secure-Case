@@ -155,7 +155,8 @@ function EvidenceStorage({ user, refreshKey = 0, onLog }) {
             <tbody>
               {evidence.map((item) => {
                 const request = requestForEvidence(item);
-                const approved = isAdmin || request?.status === "APPROVED";
+                const isOwner = item.uploadedBy === user.id;
+                const approved = isAdmin || isOwner || request?.status === "APPROVED";
                 return <tr key={item._id} className="border-b border-slate-800/60">
                   <td className="px-3 py-4"><div className="flex items-center gap-2"><FileText size={15} className="text-emerald-400" /><div><p className="max-w-[190px] truncate text-xs font-semibold text-slate-200">{item.filename}</p><p className="text-[9px] text-slate-600">{item.category}</p></div></div></td>
                   <td className="px-3 py-4 font-mono text-[10px] text-slate-400">{item.caseId}</td>

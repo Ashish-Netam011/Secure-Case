@@ -37,33 +37,11 @@ import API from "../services/api.js";
 
 
 
-const INITIAL_LOGS = [
-  {
-    id: "LOG-0003",
-    timestamp: "24 Aug 2026 • 18:32:14",
-    role: "Administrator",
-    action: "System integrity verification completed",
-    status: "VERIFIED",
-  },
-  {
-    id: "LOG-0002",
-    timestamp: "24 Aug 2026 • 18:27:41",
-    role: "Legal Officer",
-    action: " document access recorded",
-    status: "VERIFIED",
-  },
-  {
-    id: "LOG-0001",
-    timestamp: "24 Aug 2026 • 18:21:09",
-    role: "Investigating Officer",
-    action: "Evidence record initialized",
-    status: "VERIFIED",
-  },
-];
+const INITIAL_LOGS = [];
 
 
-function formatTime() {
-  return new Date().toLocaleString("en-IN", {
+function formatTime(value = new Date()) {
+  return new Date(value).toLocaleString("en-IN", {
     day: "2-digit",
     month: "short",
     year: "numeric",
@@ -121,10 +99,38 @@ function Dashboard({ user, onLogout }) {
   const [hash, setHash] = useState("");
   const [selectedEvidenceId, setSelectedEvidenceId] = useState(null);
   const [logs, setLogs] = useState(INITIAL_LOGS);
+  const [evidenceList, setEvidenceList] = useState([]);
+  const [serverAuditEvents, setServerAuditEvents] = useState([]);
+  const [selectedReportType, setSelectedReportType] = useState(null);
   const [activeSection, setActiveSection] = useState("overview");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [evidenceRefreshKey, setEvidenceRefreshKey] = useState(0);
   const [sessionRemaining, setSessionRemaining] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+
+    async function fetchDashboardData() {
+      try {
+        const [evRes, auditRes] = await Promise.all([
+          API.get("/evidence"),
+          user.role === "Administrator"
+            ? API.get("/audit-events")
+            : Promise.resolve({ data: { data: [] } }),
+        ]);
+        if (!active) return;
+        setEvidenceList(evRes.data?.data || []);
+        setServerAuditEvents(auditRes.data?.data || []);
+      } catch {
+        // Ignore transient background refresh failures; EvidenceStorage surfaces errors directly.
+      }
+    }
+
+    fetchDashboardData();
+    return () => {
+      active = false;
+    };
+  }, [user.role, evidenceRefreshKey]);
 
   useEffect(() => {
     const expiry = getTokenExpiry(localStorage.getItem("token") || "");
@@ -276,6 +282,42 @@ function navigate(section) {
     },
   ];
 
+  const mappedServerLogs = serverAuditEvents.map((event, index) => ({
+    id: `AUD-${String(event._id || index).slice(-6).toUpperCase()}`,
+    timestamp: formatTime(event.createdAt || new Date()),
+    role: event.adminId ? "Administrator" : event.officerId || "System",
+    action: event.evidence?.filename
+      ? `${event.action} (${event.evidence.filename})`
+      : event.action,
+    status: event.status || "VERIFIED",
+  }));
+  const combinedLogs = [...logs, ...mappedServerLogs];
+
+  const uniqueCasesMap = new Map();
+  for (const item of evidenceList) {
+    const key = item.caseId || "UNASSIGNED";
+    const existing = uniqueCasesMap.get(key) || {
+      id: key,
+      title: `Case ${key}`,
+      officer: item.uploadedByRole || item.uploadedBy || "Officer",
+      evidence: 0,
+      tampered: 0,
+      approved: 0,
+    };
+    existing.evidence += 1;
+    if (item.integrityStatus === "TAMPERED") existing.tampered += 1;
+    if (item.status === "APPROVED") existing.approved += 1;
+    uniqueCasesMap.set(key, existing);
+  }
+  const derivedCases = Array.from(uniqueCasesMap.values()).map((c) => ({
+    ...c,
+    status: c.tampered > 0 ? "ALERT" : c.approved === c.evidence ? "VERIFIED" : "INVESTIGATION",
+  }));
+
+  const intactCount = evidenceList.filter((e) => e.integrityStatus === "INTACT").length;
+  const pendingCount = evidenceList.filter((e) => e.status === "PENDING").length;
+  const analyzedEvidence = evidenceList.filter((e) => e.aiAnalysis?.analysis);
+
   function renderOverview() {
     return (
       <>
@@ -337,7 +379,7 @@ function navigate(section) {
           <StateCard
             icon={Activity}
             label="Security Events"
-            value={logs.length}
+            value={combinedLogs.length}
             sub="Audit ledger"
             iconClass="text-indigo-400"
           />
@@ -380,25 +422,25 @@ function navigate(section) {
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
               <OverviewMetric
                 label="Active Cases"
-                value="08"
+                value={String(derivedCases.length).padStart(2, "0")}
                 icon={FolderOpen}
               />
 
               <OverviewMetric
                 label="Evidence Items"
-                value="42"
+                value={String(evidenceList.length).padStart(2, "0")}
                 icon={Database}
               />
 
               <OverviewMetric
                 label="Verified"
-                value="39"
+                value={String(intactCount).padStart(2, "0")}
                 icon={CheckCircle2}
               />
 
               <OverviewMetric
                 label="Pending"
-                value="03"
+                value={String(pendingCount).padStart(2, "0")}
                 icon={Clock3}
               />
             </div>
@@ -469,50 +511,30 @@ function navigate(section) {
             </button>
           </div>
 
-          <AuditLog logs={logs.slice(0, 3)} />
+          <AuditLog logs={combinedLogs.slice(0, 5)} />
         </div>
       </>
     );
   }
 
   function renderCases() {
-    const cases = [
-      {
-        id: "CASE-2026-001",
-        title: "Digital Fraud Investigation",
-        officer: "Investigating Officer",
-        evidence: 18,
-        status: "INVESTIGATION",
-      },
-      {
-        id: "CASE-2026-002",
-        title: "Document Forgery Analysis",
-        officer: "Legal Officer",
-        evidence: 11,
-        status: "UNDER REVIEW",
-      },
-      {
-        id: "CASE-2026-003",
-        title: "Cyber Incident Evidence",
-        officer: "Administrator",
-        evidence: 13,
-        status: "VERIFIED",
-      },
-    ];
+    const activeCases = derivedCases.filter((c) => c.status === "INVESTIGATION").length;
+    const verifiedCases = derivedCases.filter((c) => c.status === "VERIFIED").length;
+    const alertCases = derivedCases.filter((c) => c.status === "ALERT").length;
 
     return (
       <>
         <PageHeader
           eyebrow="CASE MANAGEMENT"
           title="Investigation Cases"
-          description="Manage active investigations, assigned officers and associated digital evidence."
+          description="Live investigations aggregated from stored digital evidence records."
         />
 
         <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4">
           <StateCard
             icon={FolderOpen}
             label="Total Cases"
-            value="08"
+            value={String(derivedCases.length).padStart(2, "0")}
             sub="Registered"
             iconClass="text-indigo-400"
           />
@@ -520,67 +542,73 @@ function navigate(section) {
           <StateCard
             icon={Activity}
             label="Active"
-            value="05"
+            value={String(activeCases).padStart(2, "0")}
             sub="Investigation"
             iconClass="text-emerald-400"
           />
 
           <StateCard
-            icon={Clock3}
-            label="Pending"
-            value="02"
-            sub="Review required"
+            icon={AlertTriangle}
+            label="Alerts"
+            value={String(alertCases).padStart(2, "0")}
+            sub="Integrity alert"
             iconClass="text-amber-400"
           />
 
           <StateCard
             icon={CheckCircle2}
-            label="Closed"
-            value="01"
-            sub="Verified"
+            label="Verified"
+            value={String(verifiedCases).padStart(2, "0")}
+            sub="All approved"
             iconClass="text-cyan-400"
           />
         </div>
 
         <div className="space-y-3">
-          {cases.map((item) => (
-            <div
-              key={item.id}
-              className="glass rounded-xl border border-slate-800 p-5 transition hover:border-slate-700"
-            >
-              <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
-                <div>
-                  <p className="text-[10px] font-bold tracking-widest text-emerald-400">
-                    {item.id}
-                  </p>
-
-                  <h3 className="mt-1 text-base font-bold text-white">
-                    {item.title}
-                  </h3>
-
-                  <p className="mt-2 text-xs text-slate-500">
-                    Assigned: {item.officer}
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-5">
-                  <div className="text-right">
-                    <p className="text-[10px] uppercase tracking-widest text-slate-600">
-                      Evidence
+          {derivedCases.length === 0 ? (
+            <div className="glass rounded-xl border border-slate-800 p-6 text-center text-xs text-slate-500">
+              No cases found in storage yet. Upload evidence in the Evidence Vault to register a case.
+            </div>
+          ) : (
+            derivedCases.map((item) => (
+              <div
+                key={item.id}
+                className="glass rounded-xl border border-slate-800 p-5 transition hover:border-slate-700"
+              >
+                <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
+                  <div>
+                    <p className="text-[10px] font-bold tracking-widest text-emerald-400">
+                      {item.id}
                     </p>
 
-                    <p className="mt-1 text-sm font-bold text-slate-200">
-                      {item.evidence} items
+                    <h3 className="mt-1 text-base font-bold text-white">
+                      {item.title}
+                    </h3>
+
+                    <p className="mt-2 text-xs text-slate-500">
+                      Lead: {item.officer}
                     </p>
                   </div>
 
-                  <span className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-[10px] font-bold text-emerald-400">
-                    {item.status}
-                  </span>
+                  <div className="flex items-center gap-5">
+                    <div className="text-right">
+                      <p className="text-[10px] uppercase tracking-widest text-slate-600">
+                        Evidence
+                      </p>
+
+                      <p className="mt-1 text-sm font-bold text-slate-200">
+                        {item.evidence} item{item.evidence === 1 ? "" : "s"}
+                      </p>
+                    </div>
+
+                    <span className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-[10px] font-bold text-emerald-400">
+                      {item.status}
+                    </span>
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
+            ))
+          )}
         </div>
       </>
     );
@@ -662,118 +690,151 @@ function navigate(section) {
   }
 
   function renderAnalysis() {
+    const tamperedCount = evidenceList.filter((e) => e.integrityStatus === "TAMPERED").length;
+
     return (
       <>
         <PageHeader
           eyebrow="FORENSIC ANALYSIS"
           title="Evidence Analysis"
-          description="Analyze evidence metadata, integrity fingerprints and suspicious indicators."
+          description="Live AI-assisted analysis status, cryptographic fingerprints, and integrity indicators."
         />
 
         <div className="grid gap-4 md:grid-cols-2">
           <AnalysisCard
             icon={Fingerprint}
             title="Cryptographic Verification"
-            value={hash ? "VERIFIED" : "WAITING"}
+            value={evidenceList.length > 0 ? `${intactCount}/${evidenceList.length} INTACT` : hash ? "VERIFIED" : "WAITING"}
             description={
-              hash
-                ? "Evidence fingerprint successfully generated."
+              evidenceList.length > 0
+                ? `${intactCount} stored evidence file(s) passed SHA-256 verification.`
                 : "Upload evidence to generate a SHA-256 fingerprint."
             }
           />
 
           <AnalysisCard
-            icon={FileText}
-            title="Metadata Analysis"
-            value={selectedFile ? "AVAILABLE" : "READY"}
+            icon={Sparkles}
+            title="AI Forensic Reports"
+            value={`${analyzedEvidence.length} ANALYZED`}
             description={
-              selectedFile
-                ? `Metadata available for ${selectedFile.name}`
-                : "Evidence metadata will appear here."
+              analyzedEvidence.length > 0
+                ? `${analyzedEvidence.length} evidence file(s) have cached structured AI summaries.`
+                : "Open any PDF or TXT evidence in the Evidence Vault and select AI Analyze."
             }
           />
 
           <AnalysisCard
             icon={Search}
-            title="Threat Indicators"
-            value="LOW"
-            description="No critical indicators detected in the prototype analysis."
+            title="Integrity Threats"
+            value={tamperedCount > 0 ? `${tamperedCount} TAMPERED` : "NONE"}
+            description={
+              tamperedCount > 0
+                ? `${tamperedCount} file(s) failed SHA-256 verification and were blocked.`
+                : "No tampered evidence detected across stored records."
+            }
           />
 
           <AnalysisCard
             icon={ShieldCheck}
-            title="Integrity Status"
-            value={hash ? "LOCKED" : "UNLOCKED"}
-            description="Integrity state is linked to the cryptographic evidence fingerprint."
+            title="Active Workspace Lock"
+            value={hash ? "LOCKED" : "READY"}
+            description={
+              selectedFile
+                ? `Active file: ${selectedFile.name}`
+                : "Open Evidence Vault to upload or inspect stored evidence."
+            }
           />
         </div>
 
         <div className="mt-6 glass rounded-2xl border border-slate-800 p-6">
-          <div className="flex items-center gap-3">
-            <AlertTriangle
-              size={20}
-              className="text-amber-400"
-            />
-
-            <div>
-              <h3 className="text-sm font-bold text-white">
-                Prototype Analysis Engine
-              </h3>
-
-              <p className="mt-1 text-xs text-slate-500">
-                AI-assisted forensic analysis can be connected here in the production implementation.
-              </p>
+          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+            <div className="flex items-center gap-3">
+              <Sparkles size={20} className="text-indigo-400" />
+              <div>
+                <h3 className="text-sm font-bold text-white">
+                  Hybrid AI Analysis Engine (Gemini + Ollama Fallback)
+                </h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  Run AI analysis inside any authorized PDF or TXT evidence viewer in the Evidence Vault.
+                </p>
+              </div>
             </div>
+            <button
+              onClick={() => navigate("evidence")}
+              className="shrink-0 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 transition hover:bg-emerald-400"
+            >
+              Open Evidence Vault
+            </button>
           </div>
+
+          {analyzedEvidence.length > 0 && (
+            <div className="mt-5 space-y-3 border-t border-slate-800 pt-5">
+              {analyzedEvidence.slice(0, 5).map((item) => (
+                <div key={item._id} className="rounded-xl border border-slate-800 bg-slate-950/40 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-white">{item.filename}</p>
+                    <span className="rounded border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[9px] font-bold uppercase text-indigo-300">
+                      {item.aiAnalysis.provider || "ai"} • {item.aiAnalysis.model || "model"}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-xs leading-5 text-slate-400">
+                    {item.aiAnalysis.analysis?.summary || "Structured analysis recorded."}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </>
     );
   }
 
   function renderCustody() {
+    const custodyEntries =
+      serverAuditEvents.length > 0
+        ? serverAuditEvents.slice(0, 8).map((event, index) => ({
+            number: String(index + 1).padStart(2, "0"),
+            title: event.action,
+            description: event.reason || (event.evidence?.filename ? `Evidence: ${event.evidence.filename}` : "Recorded in MongoDB audit ledger."),
+            role: event.adminId ? `Administrator (${event.adminId})` : event.officerId || "System",
+            time: formatTime(event.createdAt),
+          }))
+        : evidenceList.slice(0, 8).map((item, index) => ({
+            number: String(index + 1).padStart(2, "0"),
+            title: `Evidence recorded: ${item.filename}`,
+            description: `Case ${item.caseId} • SHA-256 ${item.sha256?.slice(0, 16) || "unavailable"}… • ${item.integrityStatus}`,
+            role: item.uploadedByRole || item.uploadedBy,
+            time: formatTime(item.createdAt),
+          }));
+
     return (
       <>
         <PageHeader
           eyebrow="FORENSIC GOVERNANCE"
           title="Chain of Custody"
-          description="Track every interaction with evidence from ingestion to final review."
+          description="Live custody trail recorded from evidence ingestion, integrity checks, and access events."
         />
 
         <div className="glass rounded-2xl border border-slate-800 p-6">
-          <div className="space-y-0">
-            <CustodyEvent
-              number="01"
-              title="Evidence Initialized"
-              description="Evidence record created and assigned to investigation."
-              role="Investigating Officer"
-              time="24 Aug 2026 • 18:21:09"
-            />
-
-            <CustodyEvent
-              number="02"
-              title="SHA-256 Fingerprint Generated"
-              description="Cryptographic integrity fingerprint generated."
-              role="Integrity Engine"
-              time="24 Aug 2026 • 18:21:13"
-            />
-
-            <CustodyEvent
-              number="03"
-              title="Evidence Accessed"
-              description="Authorized evidence access recorded."
-              role="Legal Officer"
-              time="24 Aug 2026 • 18:27:41"
-            />
-
-            <CustodyEvent
-              number="04"
-              title="Integrity Verification"
-              description="Evidence integrity successfully verified."
-              role="Administrator"
-              time="24 Aug 2026 • 18:32:14"
-              last
-            />
-          </div>
+          {custodyEntries.length === 0 ? (
+            <p className="text-center text-xs text-slate-500">
+              No custody events recorded yet.
+            </p>
+          ) : (
+            <div className="space-y-0">
+              {custodyEntries.map((entry, index) => (
+                <CustodyEvent
+                  key={`${entry.number}-${index}`}
+                  number={entry.number}
+                  title={entry.title}
+                  description={entry.description}
+                  role={entry.role}
+                  time={entry.time}
+                  last={index === custodyEntries.length - 1}
+                />
+              ))}
+            </div>
+          )}
         </div>
       </>
     );
@@ -796,7 +857,74 @@ function navigate(section) {
     );
   }
 
+  function buildReportPayload(type = "full") {
+    const base = {
+      generatedAt: new Date().toISOString(),
+      generatedBy: { id: user.id, role: user.role, clearance: user.clearance },
+      reportType: type,
+    };
+
+    if (type === "cases") {
+      return { ...base, cases: derivedCases };
+    }
+    if (type === "evidence") {
+      return {
+        ...base,
+        evidence: evidenceList.map((e) => ({
+          id: e._id,
+          caseId: e.caseId,
+          filename: e.filename,
+          sha256: e.sha256,
+          integrityStatus: e.integrityStatus,
+          status: e.status,
+          uploadedBy: e.uploadedBy,
+          createdAt: e.createdAt,
+        })),
+      };
+    }
+    if (type === "audit") {
+      return { ...base, events: combinedLogs.slice(0, 100) };
+    }
+    return {
+      ...base,
+      summary: {
+        totalCases: derivedCases.length,
+        totalEvidence: evidenceList.length,
+        intactEvidence: intactCount,
+        pendingEvidence: pendingCount,
+        analyzedEvidence: analyzedEvidence.length,
+      },
+      cases: derivedCases,
+      evidence: evidenceList.map((e) => ({
+        id: e._id,
+        caseId: e.caseId,
+        filename: e.filename,
+        sha256: e.sha256,
+        integrityStatus: e.integrityStatus,
+        status: e.status,
+      })),
+      recentEvents: combinedLogs.slice(0, 25),
+    };
+  }
+
+  function downloadReport(type = "full") {
+    const payload = buildReportPayload(type);
+    const stamp = payload.generatedAt.slice(0, 19).replace(/[:T]/g, "-");
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `secure-case-${type}-report-${stamp}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    addLog(`Investigation ${type} report exported`, "AUTHORIZED");
+  }
+
   function renderReports() {
+    const activeReportPayload = selectedReportType ? buildReportPayload(selectedReportType) : null;
+
     return (
       <>
         <PageHeader
@@ -810,18 +938,21 @@ function navigate(section) {
             icon={FileText}
             title="Case Report"
             description="Investigation summary, officers and current case status."
+            onOpen={() => setSelectedReportType("cases")}
           />
 
           <ReportCard
             icon={Fingerprint}
             title="Evidence Report"
             description="Evidence metadata, SHA-256 fingerprints and integrity state."
+            onOpen={() => setSelectedReportType("evidence")}
           />
 
           <ReportCard
             icon={History}
             title="Audit Report"
             description="Complete chain of security-sensitive system activity."
+            onOpen={() => setSelectedReportType("audit")}
           />
         </div>
 
@@ -833,19 +964,36 @@ function navigate(section) {
               </h3>
 
               <p className="mt-1 text-xs text-slate-500">
-                Reports can be digitally signed and exported for authorized legal review.
+                Export structured JSON investigation reports from live MongoDB evidence and audit records.
               </p>
             </div>
 
             <button
-              onClick={() =>
-                addLog("Investigation report generation requested")
-              }
+              onClick={() => downloadReport(selectedReportType || "full")}
               className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 transition hover:bg-emerald-400"
             >
-              Generate Report
+              Export Report JSON
             </button>
           </div>
+
+          {activeReportPayload && (
+            <div className="mt-5 border-t border-slate-800 pt-4">
+              <div className="mb-2 flex items-center justify-between">
+                <p className="text-[10px] font-bold uppercase tracking-widest text-emerald-400">
+                  {selectedReportType} Report Preview
+                </p>
+                <button
+                  onClick={() => setSelectedReportType(null)}
+                  className="text-[10px] text-slate-400 hover:text-white"
+                >
+                  Close preview
+                </button>
+              </div>
+              <pre className="max-h-72 overflow-auto rounded-xl border border-slate-800 bg-slate-950/60 p-4 font-mono text-[11px] leading-5 text-slate-300">
+                {JSON.stringify(activeReportPayload, null, 2)}
+              </pre>
+            </div>
+          )}
         </div>
       </>
     );
@@ -864,7 +1012,7 @@ function navigate(section) {
           <StateCard
             icon={History}
             label="Total Events"
-            value={logs.length}
+            value={combinedLogs.length}
             sub="Recorded"
             iconClass="text-indigo-400"
           />
@@ -872,7 +1020,7 @@ function navigate(section) {
           <StateCard
             icon={CheckCircle2}
             label="Verified"
-            value={logs.filter((x) => x.status === "VERIFIED").length}
+            value={combinedLogs.filter((x) => x.status === "VERIFIED" || x.status === "AUTHORIZED" || x.status === "APPROVED").length}
             sub="Successful"
             iconClass="text-emerald-400"
           />
@@ -886,7 +1034,7 @@ function navigate(section) {
           />
         </div>
 
-        <AuditLog logs={logs} />
+        <AuditLog logs={combinedLogs} />
       </>
     );
   }
@@ -1268,6 +1416,7 @@ function ReportCard({
   icon: Icon,
   title,
   description,
+  onOpen,
 }) {
   return (
     <div className="glass rounded-2xl border border-slate-800 p-6 transition hover:border-emerald-500/20">
@@ -1286,7 +1435,10 @@ function ReportCard({
         {description}
       </p>
 
-      <button className="mt-5 flex items-center gap-1 text-[10px] font-bold text-emerald-400 hover:text-emerald-300">
+      <button
+        onClick={onOpen}
+        className="mt-5 flex items-center gap-1 text-[10px] font-bold text-emerald-400 hover:text-emerald-300"
+      >
         Open report
         <ChevronRight size={13} />
       </button>

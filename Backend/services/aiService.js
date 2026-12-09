@@ -10,19 +10,22 @@ const geminiApiKey = (process.env.GEMINI_API_KEY || "").trim();
 // Fast first-pass model. gemini-3.5-flash-lite measured 3.4s on a ~24K-char
 // legal payload with valid schema JSON; gemini-3.6-flash measured 38.9s+.
 const geminiModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+const geminiFallbackModel = (process.env.GEMINI_FALLBACK_MODEL ?? "gemini-3.1-flash-lite").trim();
 // Gemini first-pass must feel fast; overloaded-model 503s fail over instead of hanging.
 const geminiTimeoutMs = Number(process.env.AI_REQUEST_TIMEOUT_MS || 15000);
 
-// Ollama Cloud (Nemotron) fallback — reached through its HTTPS API. The Ollama
+// Ollama Cloud fallback — reached through its HTTPS API. The Ollama
 // daemon is NOT installed on the Render server; local mode is dev-only.
 const ollamaApiKey = (process.env.OLLAMA_API_KEY || "").trim();
 const ollamaBaseUrl = (process.env.OLLAMA_BASE_URL || "https://ollama.com").replace(/\/+$/, "");
-const ollamaModel = process.env.OLLAMA_MODEL || "nemotron:cloud";
+const ollamaModel = process.env.OLLAMA_MODEL || "glm-5.3-flash:cloud";
 const ollamaTimeoutMs = Number(process.env.OLLAMA_TIMEOUT_MS || 45000);
 // Local Ollama daemon (http://localhost:11434) for development only.
 const ollamaUrl = (process.env.OLLAMA_URL || "http://localhost:11434").replace(/\/+$/, "");
 const ollamaLocalEnabled = process.env.OLLAMA_LOCAL !== "0";
-const ollamaLocalModel = process.env.OLLAMA_LOCAL_MODEL || "qwen2.5:3b";
+const ollamaLocalModel = process.env.OLLAMA_LOCAL_MODEL || "qwen3.5:2b";
+const ollamaLocalTimeoutMs = Number(process.env.OLLAMA_LOCAL_TIMEOUT_MS || 30000);
+const ollamaThink = process.env.OLLAMA_THINK === "1" || process.env.OLLAMA_THINK === "true";
 
 const AI_PROVIDER = (process.env.AI_PROVIDER || "hybrid").toLowerCase();
 
@@ -233,6 +236,9 @@ export function isProviderFailure(error) {
   const message = String(error?.message || "");
   const providerStatus = Number(error?.providerStatus || 0);
   return (
+    providerStatus === 402 ||
+    providerStatus === 404 ||
+    providerStatus === 410 ||
     providerStatus === 429 ||
     providerStatus >= 500 ||
     /timed out|unreachable|ECONN|ENOTFOUND|ETLS|high demand|invalid analysis JSON|missing required fields|invalid analysis object|empty analysis/i.test(
@@ -252,7 +258,7 @@ function classifyHttpError(provider, status, payload) {
 // ---------------------------------------------------------------------------
 // Gemini (primary).
 // ---------------------------------------------------------------------------
-async function callGemini(prompt) {
+async function callGemini(prompt, model = geminiModel) {
   if (!geminiApiKey) {
     throw new Error("GEMINI_API_KEY is not configured.");
   }
@@ -261,7 +267,7 @@ async function callGemini(prompt) {
   const attemptStartedAt = performance.now();
   try {
     response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
       {
         method: "POST",
         headers: {
@@ -282,7 +288,7 @@ async function callGemini(prompt) {
     );
   } catch (error) {
     if (error.name === "TimeoutError" || error.name === "AbortError") {
-      throw new Error(`Gemini ${geminiModel} timed out after ${Math.round(geminiTimeoutMs / 1000)}s.`);
+      throw new Error(`Gemini ${model} timed out after ${Math.round(geminiTimeoutMs / 1000)}s.`);
     }
     throw new Error(`Gemini is unreachable: ${error.message}`);
   }
@@ -312,7 +318,7 @@ async function callGemini(prompt) {
   const result = validateAnalysis(parsed, "Gemini");
   return {
     result,
-    model: geminiModel,
+    model,
     provider: "gemini",
     attemptMs: Math.round(performance.now() - attemptStartedAt),
   };
@@ -335,6 +341,9 @@ async function callOllamaEndpoint({ label, url, model, prompt, apiKey, timeoutMs
         model,
         prompt,
         stream: false,
+        // Thinking models such as qwen3.5:2b spend the num_predict budget inside
+        // `thinking` and return an empty `response` unless thinking is disabled.
+        think: ollamaThink,
         format: ollamaFormat,
         keep_alive: process.env.OLLAMA_KEEP_ALIVE || "10m",
         options: {
@@ -402,8 +411,14 @@ export async function analyzeEvidence(text) {
   if (geminiApiKey) {
     attempts.push({
       label: "gemini",
-      run: () => callGemini(prompt),
+      run: () => callGemini(prompt, geminiModel),
     });
+    if (AI_PROVIDER !== "gemini" && geminiFallbackModel && geminiFallbackModel !== geminiModel) {
+      attempts.push({
+        label: "gemini-fallback",
+        run: () => callGemini(prompt, geminiFallbackModel),
+      });
+    }
   }
 
   if (AI_PROVIDER !== "gemini") {
@@ -431,7 +446,7 @@ export async function analyzeEvidence(text) {
             model: ollamaLocalModel,
             prompt,
             apiKey: "",
-            timeoutMs: 10000,
+            timeoutMs: ollamaLocalTimeoutMs,
           }),
       });
     }

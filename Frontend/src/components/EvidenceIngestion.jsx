@@ -35,6 +35,7 @@ function EvidenceIngestion({
   const [dragActive, setDragActive] = useState(false);
   const [hashing, setHashing] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploaded, setUploaded] = useState(false);
   const [copied, setCopied] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
 
@@ -42,6 +43,7 @@ function EvidenceIngestion({
     if (!file) return;
 
     setErrorMessage("");
+    setUploaded(false);
 
     const allowedExtensions = [
       "pdf",
@@ -91,6 +93,7 @@ function EvidenceIngestion({
       });
 
       if (response.data.success) {
+        setUploaded(true);
         onEvidenceReady?.({
           file,
           hash: generatedHash,
@@ -127,6 +130,7 @@ function EvidenceIngestion({
 
     setSelectedFile(null);
     setHash("");
+    setUploaded(false);
     setErrorMessage("");
 
     if (fileInputRef.current) {
@@ -239,12 +243,30 @@ function EvidenceIngestion({
           </div>
         ) : hash ? (
           <>
-            <div className="mb-4 rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-4">
+            <div
+              className={`mb-4 rounded-xl border p-4 ${
+                errorMessage
+                  ? "border-red-500/20 bg-red-500/5"
+                  : "border-emerald-500/20 bg-emerald-500/5"
+              }`}
+            >
               <div className="mb-3 flex items-center gap-2">
-                <CheckCircle2 size={17} className="text-emerald-400" />
+                {errorMessage ? (
+                  <AlertCircle size={17} className="text-red-400" />
+                ) : (
+                  <CheckCircle2 size={17} className="text-emerald-400" />
+                )}
 
-                <span className="text-xs font-bold text-emerald-400">
-                  Local & Server SHA-256 Verified
+                <span
+                  className={`text-xs font-bold ${
+                    errorMessage ? "text-red-400" : "text-emerald-400"
+                  }`}
+                >
+                  {errorMessage
+                    ? "Local SHA-256 Calculated (Upload Failed)"
+                    : uploaded
+                      ? "Local & Server SHA-256 Verified"
+                      : "Local SHA-256 Calculated"}
                 </span>
               </div>
 
